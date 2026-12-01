@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    name: "Lint, types and tests (no database)"
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: "Install from the lockfile"
+        run: uv sync --locked --all-extras --python ${{ matrix.python-version }}
+      - name: "Lint: ruff check"
+        run: uv run ruff check .
+      - name: "Lint: ruff format"
+        run: uv run ruff format --check .
+      - name: "Types: mypy"
+        run: uv run mypy
+      - name: "Tests: PostgreSQL cases are skipped here"
+        run: uv run pytest
+
+  postgres:
+    name: "PostgreSQL integration tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: catalog_sync_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d catalog_sync_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CATALOG_SYNC_DATABASE_URL: postgresql://ci_user:ci_password@localhost:5432/catalog_sync_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: "Install from the lockfile"
+        run: uv sync --locked --all-extras
+      - name: "Tests: full suite against the PostgreSQL service"
+        run: uv run pytest -v
