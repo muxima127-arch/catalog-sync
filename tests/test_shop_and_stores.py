@@ -41,7 +41,7 @@ def test_json_store_survives_a_restart(tmp_path: Path) -> None:
     first = JsonFileStore(path)
     result = service.apply(FEED, "f.csv", make_shop(), first, NOW)
     reopened = JsonFileStore(path)
-    assert reopened.find_applied_run(result.plan.feed_sha256) is not None
+    assert reopened.find_applied_run(result.plan.feed_sha256, "memory") is not None
     assert reopened.decisions_for_run(1) == first.decisions_for_run(1)
 
 
@@ -58,3 +58,39 @@ def test_store_round_trips_runs_and_decisions(store: Store) -> None:
     assert run.status is RunStatus.APPLIED
     assert run.created_at == NOW
     assert store.decisions_for_run(result.run.id) == list(result.plan.decisions)
+
+
+def _break_replace(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(src: object, dst: object) -> None:
+        raise OSError("disk full (simulated)")
+
+    monkeypatch.setattr("os.replace", boom)
+
+
+def test_failed_shop_write_leaves_no_temp_file_and_keeps_the_old_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: a failed save used to leave a *.tmp file behind."""
+    path = tmp_path / "shop.json"
+    path.write_text(json.dumps({"items": {"A": _item_json()}}), encoding="utf-8")
+    shop = SimulatedShop.from_file(path)
+    before = path.read_text(encoding="utf-8")
+    _break_replace(monkeypatch)
+    with pytest.raises(OSError, match="simulated"):
+        shop.set_stock("A", 9, parse_ts("2026-11-02T00:00:00Z"))
+    assert path.read_text(encoding="utf-8") == before
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_failed_state_write_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JsonFileStore(tmp_path / "state.json")
+    _break_replace(monkeypatch)
+    with pytest.raises(OSError, match="simulated"):
+        service.apply(FEED, "f.csv", make_shop(), store, NOW)
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def _item_json() -> dict[str, object]:
+    return {"name": "A", "quantity": 1, "stock_updated_at": "2026-11-01T00:00:00Z"}

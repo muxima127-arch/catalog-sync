@@ -15,7 +15,7 @@ from catalog_sync.store import JsonFileStore, MemoryStore, Store
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 
 
-def make_shop() -> SimulatedShop:
+def make_shop(shop_id: str | None = None) -> SimulatedShop:
     def item(sku: str, qty: int, ts: str) -> ShopItem:
         return ShopItem(sku, sku.title(), qty, parse_ts(ts))
 
@@ -24,7 +24,8 @@ def make_shop() -> SimulatedShop:
             "A": item("A", 10, "2026-11-28T09:00:00Z"),
             "B": item("B", 20, "2026-11-30T08:00:00Z"),
             "C": item("C", 5, "2026-11-28T09:00:00Z"),
-        }
+        },
+        shop_id=shop_id,
     )
 
 

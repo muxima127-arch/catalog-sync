@@ -6,21 +6,20 @@ The PostgreSQL implementation lives in pg_store.py behind the same Protocol.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from ._io import atomic_write_json
 from .models import Decision, RunRecord, RunStatus
 
 
 class DuplicateFeedError(Exception):
-    """An applied run with this feed hash already exists."""
+    """An applied run with this feed hash already exists for this shop."""
 
 
 class Store(Protocol):
-    def find_applied_run(self, feed_hash: str) -> RunRecord | None: ...
+    def find_applied_run(self, feed_hash: str, shop_id: str) -> RunRecord | None: ...
 
     def save_run(self, run: RunRecord, decisions: list[Decision]) -> RunRecord:
         """Persist the run and its decisions atomically. Returns the run with its id."""
@@ -38,14 +37,18 @@ class MemoryStore:
         self._runs: list[RunRecord] = []
         self._decisions: dict[int, list[Decision]] = {}
 
-    def find_applied_run(self, feed_hash: str) -> RunRecord | None:
+    def find_applied_run(self, feed_hash: str, shop_id: str) -> RunRecord | None:
         for run in self._runs:
-            if run.feed_hash == feed_hash and run.status is RunStatus.APPLIED:
+            if (
+                run.feed_hash == feed_hash
+                and run.shop_id == shop_id
+                and run.status is RunStatus.APPLIED
+            ):
                 return run
         return None
 
     def save_run(self, run: RunRecord, decisions: list[Decision]) -> RunRecord:
-        if run.status is RunStatus.APPLIED and self.find_applied_run(run.feed_hash):
+        if run.status is RunStatus.APPLIED and self.find_applied_run(run.feed_hash, run.shop_id):
             raise DuplicateFeedError(run.feed_hash)
         saved = replace(run, id=len(self._runs) + 1)
         assert saved.id is not None
@@ -90,9 +93,5 @@ class JsonFileStore(MemoryStore):
                 if r.id is not None
             ]
         }
-        fd, tmp = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp, self._path)
+        atomic_write_json(self._path, payload)
         return saved

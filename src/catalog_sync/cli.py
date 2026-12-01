@@ -41,6 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("feed", type=Path)
         p.add_argument("--shop", type=Path, required=True, help="simulated shop JSON file")
         p.add_argument("--json", action="store_true", help="print the plan as JSON")
+        p.add_argument(
+            "--shop-id",
+            help="name of this shop in the history (default: the resolved path of --shop); "
+            "a feed already applied to one shop id is only skipped for that shop id",
+        )
         _store_args(p)
     hist = sub.add_parser("history", help="show recorded runs and decisions")
     hist.add_argument("--run", type=int, help="show the decisions of one run")
@@ -62,6 +67,14 @@ def _open_store(args: argparse.Namespace) -> Store:
     if args.state:
         return JsonFileStore(args.state)
     return MemoryStore()
+
+
+def _database_errors() -> tuple[type[BaseException], ...]:
+    try:
+        import psycopg
+    except ImportError:
+        return ()
+    return (psycopg.Error,)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -91,7 +104,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(render_run(run))
             return 0
 
-        shop = SimulatedShop.from_file(args.shop)
+        shop = SimulatedShop.from_file(args.shop, args.shop_id)
         data = args.feed.read_bytes()
         if args.command == "preview":
             result = service.preview(data, args.feed.name, shop, store, now)
@@ -116,6 +129,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except _database_errors() as exc:
+        # The message is not printed: a malformed URL error can echo part of the URL,
+        # including a password.
+        print(
+            f"error: could not use the PostgreSQL database ({type(exc).__name__}). "
+            "Check the URL and that the server is reachable.",
+            file=sys.stderr,
+        )
         return 2
 
 

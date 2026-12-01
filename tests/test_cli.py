@@ -96,3 +96,44 @@ def test_state_and_database_url_together_are_refused(work: Path) -> None:
                 "postgresql://your_user_here@localhost/your_database_here",
             ]
         )
+
+
+def test_same_feed_is_applied_to_a_second_shop_with_the_same_state(
+    work: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression: idempotency used to be global to the history store, not per shop."""
+    shop_b = work / "shop_b.json"
+    shutil.copy(work / "shop.json", shop_b)
+    feed = str(work / "feed_2026-11-30.csv")
+    state = ["--state", str(work / "state.json")]
+    assert run(["apply", feed, "--shop", str(work / "shop.json"), *state], capsys)[0] == 0
+    code, out, _ = run(["apply", feed, "--shop", str(shop_b), *state], capsys)
+    assert code == 0 and not out.startswith("SKIPPED")
+    assert json.loads(shop_b.read_text())["items"]["MUG-BLUE"]["quantity"] == 33
+    # the same shop is still protected
+    code, out, _ = run(["apply", feed, "--shop", str(shop_b), *state], capsys)
+    assert out.startswith("SKIPPED")
+
+
+def test_explicit_shop_id_survives_moving_the_shop_file(
+    work: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    feed = str(work / "feed_2026-11-30.csv")
+    state = ["--state", str(work / "state.json"), "--shop-id", "main-store"]
+    assert run(["apply", feed, "--shop", str(work / "shop.json"), *state], capsys)[0] == 0
+    moved = work / "moved.json"
+    shutil.copy(work / "shop.json", moved)
+    code, out, _ = run(["apply", feed, "--shop", str(moved), *state], capsys)
+    assert code == 0 and out.startswith("SKIPPED")
+
+
+def test_unreachable_database_exits_2_without_a_traceback(
+    work: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression: psycopg errors used to escape as a raw traceback."""
+    pytest.importorskip("psycopg")
+    code, out, err = run(
+        ["history", "--database-url", "postgresql://u:secret-pw@127.0.0.1:1/db"], capsys
+    )
+    assert code == 2 and out == ""
+    assert err.startswith("error:") and "secret-pw" not in err and "Traceback" not in err

@@ -168,6 +168,7 @@ class RunRecord:
     accepted: int
     rejected: int
     unchanged: int
+    shop_id: str = "default"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -180,6 +181,7 @@ class RunRecord:
             "accepted": self.accepted,
             "rejected": self.rejected,
             "unchanged": self.unchanged,
+            "shop_id": self.shop_id,
         }
 
     @classmethod
@@ -194,4 +196,5 @@ class RunRecord:
             accepted=data["accepted"],
             rejected=data["rejected"],
             unchanged=data["unchanged"],
+            shop_id=data.get("shop_id", "default"),
         )

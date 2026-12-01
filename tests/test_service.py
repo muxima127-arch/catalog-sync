@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from catalog_sync import service
-from catalog_sync.models import Reason, RunStatus, parse_ts
+from catalog_sync.models import Decision, Reason, RunMode, RunRecord, RunStatus, parse_ts
 from catalog_sync.shop import SimulatedShop
-from catalog_sync.store import Store
+from catalog_sync.store import MemoryStore, Store
 
 from .conftest import NOW, make_shop
 
@@ -26,7 +26,7 @@ def test_preview_logs_decisions_but_does_not_touch_the_shop(
     assert result.run.id is not None
     assert len(store.decisions_for_run(result.run.id)) == 4
     # a preview never blocks a later apply of the same feed
-    assert store.find_applied_run(result.plan.feed_sha256) is None
+    assert store.find_applied_run(result.plan.feed_sha256, "memory") is None
 
 
 def test_apply_changes_only_accepted_rows(shop: SimulatedShop, store: Store) -> None:
@@ -90,3 +90,49 @@ def test_history_for_sku_lists_every_decision_in_run_order(
     entries = store.history_for_sku("A")
     assert [(run.id, d.line) for run, d in entries] == [(1, 2), (1, 3), (2, 2), (2, 3)]
     assert store.history_for_sku("NOPE") == []
+
+
+class _RacingStore(MemoryStore):
+    """Simulates a second process that records the same feed between our check and our save."""
+
+    def __init__(self, rival: RunRecord) -> None:
+        super().__init__()
+        self._rival = rival
+        self._raced = False
+
+    def find_applied_run(self, feed_hash: str, shop_id: str) -> RunRecord | None:
+        if not self._raced:
+            self._raced = True
+            return None  # the check passes, then the rival wins the insert
+        return super().find_applied_run(feed_hash, shop_id)
+
+    def save_run(self, run: RunRecord, decisions: list[Decision]) -> RunRecord:
+        if run.status is RunStatus.APPLIED and not self._runs:
+            super().save_run(self._rival, [])
+        return super().save_run(run, decisions)
+
+
+def test_losing_an_apply_race_is_reported_as_skipped_not_as_a_crash(shop: SimulatedShop) -> None:
+    """Regression: DuplicateFeedError used to escape apply() as a traceback."""
+    plan_hash = service.preview(FEED, "f.csv", make_shop(), MemoryStore(), NOW).plan.feed_sha256
+    rival = RunRecord(
+        None, plan_hash, "f.csv", RunMode.APPLY, RunStatus.APPLIED, NOW, 1, 3, 0, "memory"
+    )
+    store = _RacingStore(rival)
+    result = service.apply(FEED, "f.csv", shop, store, NOW)
+    assert result.already_applied is not None
+    assert result.run.status is RunStatus.SKIPPED_DUPLICATE
+    applied = [r for r in store.list_runs() if r.status is RunStatus.APPLIED]
+    assert len(applied) == 1
+
+
+def test_applied_feed_does_not_block_another_shop(store: Store) -> None:
+    first = service.apply(FEED, "f.csv", make_shop("shop-1"), store, NOW)
+    other = make_shop("shop-2")
+    result = service.apply(FEED, "f.csv", other, store, NOW)
+    assert first.run.status is RunStatus.APPLIED
+    assert result.already_applied is None
+    assert result.run.status is RunStatus.APPLIED
+    assert other.snapshot()["A"] == (3, "2026-11-30T07:00:00Z")
+    again = service.apply(FEED, "f.csv", make_shop("shop-2"), store, NOW)
+    assert again.already_applied is not None

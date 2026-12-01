@@ -1,6 +1,6 @@
 """PostgreSQL implementation of the Store protocol (psycopg 3).
 
-Requires the optional dependency: pip install "catalog-sync[postgres]".
+Requires the optional dependency `psycopg` (extra `postgres`; with uv: `uv sync --extra postgres`).
 """
 
 from __future__ import annotations
@@ -14,7 +14,9 @@ from psycopg import errors
 from .models import Action, Decision, Reason, RunMode, RunRecord, RunStatus
 from .store import DuplicateFeedError
 
-_RUN_COLS = "id, feed_hash, feed_name, mode, status, created_at, accepted, rejected, unchanged"
+_RUN_COLS = (
+    "id, feed_hash, feed_name, mode, status, created_at, accepted, rejected, unchanged, shop_id"
+)
 _DEC_COLS = "line, sku, action, reason, detail, old_quantity, new_quantity, feed_updated_at"
 
 
@@ -29,6 +31,7 @@ def _run_from_row(row: tuple[Any, ...]) -> RunRecord:
         accepted=row[6],
         rejected=row[7],
         unchanged=row[8],
+        shop_id=row[9],
     )
 
 
@@ -62,10 +65,11 @@ class PostgresStore:
     def close(self) -> None:
         self._conn.close()
 
-    def find_applied_run(self, feed_hash: str) -> RunRecord | None:
+    def find_applied_run(self, feed_hash: str, shop_id: str) -> RunRecord | None:
         row = self._conn.execute(
-            f"SELECT {_RUN_COLS} FROM sync_runs WHERE feed_hash = %s AND status = 'applied'",
-            (feed_hash,),
+            f"SELECT {_RUN_COLS} FROM sync_runs WHERE feed_hash = %s AND shop_id = %s"
+            " AND status = 'applied'",
+            (feed_hash, shop_id),
         ).fetchone()
         return _run_from_row(row) if row else None
 
@@ -74,7 +78,8 @@ class PostgresStore:
             with self._conn.transaction():
                 row = self._conn.execute(
                     "INSERT INTO sync_runs (feed_hash, feed_name, mode, status, created_at,"
-                    " accepted, rejected, unchanged) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"
+                    " accepted, rejected, unchanged, shop_id)"
+                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)"
                     " RETURNING id",
                     (
                         run.feed_hash,
@@ -85,6 +90,7 @@ class PostgresStore:
                         run.accepted,
                         run.rejected,
                         run.unchanged,
+                        run.shop_id,
                     ),
                 ).fetchone()
                 assert row is not None
@@ -121,6 +127,7 @@ class PostgresStore:
             accepted=run.accepted,
             rejected=run.rejected,
             unchanged=run.unchanged,
+            shop_id=run.shop_id,
         )
 
     def list_runs(self) -> list[RunRecord]:
@@ -137,11 +144,11 @@ class PostgresStore:
     def history_for_sku(self, sku: str) -> list[tuple[RunRecord, Decision]]:
         rows = self._conn.execute(
             "SELECT r.id, r.feed_hash, r.feed_name, r.mode, r.status, r.created_at,"
-            " r.accepted, r.rejected, r.unchanged,"
+            " r.accepted, r.rejected, r.unchanged, r.shop_id,"
             " d.line, d.sku, d.action, d.reason, d.detail, d.old_quantity, d.new_quantity,"
             " d.feed_updated_at"
             " FROM sync_decisions d JOIN sync_runs r ON r.id = d.run_id"
             " WHERE d.sku = %s ORDER BY r.id, d.line, d.id",
             (sku,),
         ).fetchall()
-        return [(_run_from_row(r[:9]), _decision_from_row(r[9:])) for r in rows]
+        return [(_run_from_row(r[:10]), _decision_from_row(r[10:])) for r in rows]

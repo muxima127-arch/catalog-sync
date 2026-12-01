@@ -7,16 +7,20 @@ included: this project only ships the simulation.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from ._io import atomic_write_json
 from .models import ShopItem, fmt_ts, parse_ts
 
 
 class ShopAdapter(Protocol):
+    @property
+    def shop_id(self) -> str:
+        """Stable identity of the shop; feed idempotency is tracked per shop."""
+        ...
+
     def get_item(self, sku: str) -> ShopItem | None: ...
 
     def set_stock(self, sku: str, quantity: int, stock_updated_at: datetime) -> None: ...
@@ -25,12 +29,23 @@ class ShopAdapter(Protocol):
 class SimulatedShop:
     """In-memory shop. With a path, every write is saved atomically (temp file + rename)."""
 
-    def __init__(self, items: dict[str, ShopItem], path: Path | None = None) -> None:
+    def __init__(
+        self,
+        items: dict[str, ShopItem],
+        path: Path | None = None,
+        shop_id: str | None = None,
+    ) -> None:
         self._items = dict(items)
         self._path = path
+        # Default identity: the resolved file path (or "memory" when there is no file).
+        self._shop_id = shop_id or (str(path.resolve()) if path else "memory")
+
+    @property
+    def shop_id(self) -> str:
+        return self._shop_id
 
     @classmethod
-    def from_file(cls, path: Path) -> SimulatedShop:
+    def from_file(cls, path: Path, shop_id: str | None = None) -> SimulatedShop:
         raw = json.loads(path.read_text(encoding="utf-8"))
         items: dict[str, ShopItem] = {}
         for sku, entry in raw["items"].items():
@@ -40,7 +55,7 @@ class SimulatedShop:
                 quantity=int(entry["quantity"]),
                 stock_updated_at=parse_ts(entry["stock_updated_at"]),
             )
-        return cls(items, path)
+        return cls(items, path, shop_id)
 
     def get_item(self, sku: str) -> ShopItem | None:
         return self._items.get(sku)
@@ -73,8 +88,4 @@ class SimulatedShop:
                 for sku, i in sorted(self._items.items())
             }
         }
-        fd, tmp = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp, self._path)
+        atomic_write_json(self._path, payload)

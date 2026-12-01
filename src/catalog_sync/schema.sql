@@ -10,10 +10,14 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     unchanged   INTEGER     NOT NULL
 );
 
--- At most one applied run per feed hash: the database enforces idempotency even if
--- two processes race.
-CREATE UNIQUE INDEX IF NOT EXISTS sync_runs_one_applied_per_feed
-    ON sync_runs (feed_hash) WHERE status = 'applied';
+-- Upgrade path for databases created before shops were tracked per run.
+ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS shop_id TEXT NOT NULL DEFAULT 'default';
+DROP INDEX IF EXISTS sync_runs_one_applied_per_feed;
+
+-- At most one applied run per feed hash and shop. This protects the history table only:
+-- the shop itself is written before the run is recorded (see service.apply).
+CREATE UNIQUE INDEX IF NOT EXISTS sync_runs_one_applied_per_feed_and_shop
+    ON sync_runs (shop_id, feed_hash) WHERE status = 'applied';
 
 CREATE TABLE IF NOT EXISTS sync_decisions (
     id               BIGSERIAL PRIMARY KEY,
