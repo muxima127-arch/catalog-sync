@@ -1,0 +1,11 @@
+{
+  "items": {
+    "MUG-BLUE": {"name": "Blue mug", "quantity": 40, "stock_updated_at": "2026-11-28T09:00:00Z"},
+    "MUG-RED": {"name": "Red mug", "quantity": 25, "stock_updated_at": "2026-11-28T09:00:00Z"},
+    "NOTEBOOK-A5": {"name": "A5 notebook", "quantity": 60, "stock_updated_at": "2026-11-28T09:00:00Z"},
+    "PEN-BLACK": {"name": "Black pen", "quantity": 200, "stock_updated_at": "2026-11-28T09:00:00Z"},
+    "TEA-BLACK-100": {"name": "Black tea 100 g", "quantity": 30, "stock_updated_at": "2026-11-28T09:00:00Z"},
+    "TEA-GREEN-100": {"name": "Green tea 100 g", "quantity": 12, "stock_updated_at": "2026-11-30T08:30:00Z"},
+    "TOTE-NAT": {"name": "Natural tote bag", "quantity": 15, "stock_updated_at": "2026-11-29T12:00:00Z"}
+  }
+}
