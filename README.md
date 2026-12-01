@@ -53,21 +53,24 @@ uv sync --locked --all-extras     # creates .venv; add --no-dev to skip the test
 uv run catalog-sync --help
 ```
 
-The core has no runtime dependencies. `psycopg` is only needed for the PostgreSQL store
-(`pip install "catalog-sync[postgres]"`).
+The core has no runtime dependencies. `psycopg` is only needed for the PostgreSQL store; it is
+installed by `--all-extras` (or `--extra postgres`). The package is not published to PyPI, so
+there is no `pip install catalog-sync`: work from a clone.
 
 ## Usage
 
 ```bash
-catalog-sync preview FEED.csv --shop shop.json [--state state.json | --database-url URL] [--json]
-catalog-sync apply   FEED.csv --shop shop.json [--state state.json | --database-url URL] [--json]
+catalog-sync preview FEED.csv --shop shop.json [--shop-id NAME] [--state FILE | --database-url URL] [--json]
+catalog-sync apply   FEED.csv --shop shop.json [--shop-id NAME] [--state FILE | --database-url URL] [--json]
 catalog-sync history [--run N | --sku SKU]     [--state state.json | --database-url URL]
 catalog-sync init-db --database-url URL        # creates the PostgreSQL tables
 ```
 
 History store, in order of precedence: `--database-url` or the `CATALOG_SYNC_DATABASE_URL`
 environment variable (PostgreSQL), `--state FILE` (JSON file), otherwise in memory (lost when
-the process exits). `--now ISO_TIMESTAMP` overrides the clock so demos are reproducible.
+the process exits). A feed is "already applied" per shop: the shop is identified by `--shop-id`,
+or by the resolved path of the `--shop` file when that is not given (so moving the file changes
+its identity; pass `--shop-id` to keep it). `--now ISO_TIMESTAMP` overrides the clock so demos are reproducible.
 
 ## Reproducible example (synthetic data)
 
@@ -153,8 +156,11 @@ different: they do not abort the run; they become rejections with reasons.
 Re-applying a feed must not duplicate updates. I used two independent guards:
 
 1. **Feed hash.** The SHA-256 of the file bytes is stored with the run. A second `apply` of the
-   same bytes is skipped and logged as `skipped_duplicate`. In PostgreSQL a partial unique index
-   (`feed_hash WHERE status = 'applied'`) enforces this even if two processes race.
+   same bytes **for the same shop** is skipped and logged as `skipped_duplicate`. In PostgreSQL
+   a partial unique index on `(shop_id, feed_hash) WHERE status = 'applied'` guarantees there is
+   never a second applied *record*. It does not lock the shop: if two processes race, both
+   write the shop (the same values, since they computed the same plan), the loser's insert is
+   rejected by the index, and the loser reports the run as skipped instead of crashing.
 2. **Per-row timestamps.** A row is only accepted if its `updated_at` is newer than the shop's
    stock timestamp. A re-exported file with new bytes but the same rows (unit-tested) changes
    nothing, because the rows are no longer newer than the shop.
@@ -164,7 +170,8 @@ trailing newline would apply twice, and out-of-order feeds could overwrite newer
 timestamps only (correct, but it re-evaluates every row on each retry and leaves no record that
 a replay happened).
 
-Trade-offs accepted: the run is recorded **after** the shop writes, so a crash in between leaves
+Trade-offs accepted: the run is recorded **after** the shop writes (this is also why a lost
+race still writes the shop once more), so a crash in between leaves
 the feed unrecorded; retrying is safe because the already-applied rows are now `no_change`. The
 shop writes themselves are not transactional (a real shop API would not be either). And once a
 feed is applied, the same bytes are never re-evaluated, even if you later want to force them.
@@ -192,15 +199,17 @@ What was actually run (macOS arm64, Apple M2, CPython 3.12.13, psycopg 3.3.9, py
 | Run | Result |
 | --- | --- |
 | ruff check, ruff format --check, mypy (strict), after a clean reinstall from `uv.lock` | all clean |
-| `uv run pytest`, no database | 55 passed, 9 skipped |
-| `uv run pytest` with `CATALOG_SYNC_DATABASE_URL` set to a local **PostgreSQL 16.2** | 64 passed |
+| `uv run pytest`, no database | 63 passed, 10 skipped (the 10 are the PostgreSQL cases) |
 
-The local PostgreSQL 16.2 was a throwaway server from the `pgserver` PyPI package (embedded
-PostgreSQL binaries), started outside this repository, because no Docker daemon or system
-PostgreSQL was available. That package is not a project dependency. The CI job below uses the
-official `postgres:16` image; **that workflow has not run yet** (nothing was pushed), so
-PENDING: first green run on GitHub, and the Python 3.11 and 3.13 matrix entries (only 3.12 was
-run locally).
+PostgreSQL status, stated narrowly: an earlier revision of the code (before per-shop
+idempotency added the `shop_id` column and changed the unique index) passed all 64 tests against
+a local PostgreSQL 16.2, a throwaway server from the `pgserver` PyPI package started outside this
+repository (no Docker daemon or system PostgreSQL was available; the package is not a project
+dependency). **The current revision of `pg_store.py` and `schema.sql` has not been run against
+any PostgreSQL server.** PENDING: run the suite with `CATALOG_SYNC_DATABASE_URL` set (the CI
+job below does that), and check the schema upgrade path on a database created by the old
+schema. The CI workflow has not run either (nothing was pushed), so also PENDING: the first
+green run on GitHub and the Python 3.11 and 3.13 matrix entries (only 3.12 was run locally).
 
 CI (`.github/workflows/ci.yml`): a lint/types/tests job on Python 3.11 to 3.13, and a job with a
 `postgres:16` service container that runs the whole suite including the PostgreSQL cases.
@@ -209,8 +218,10 @@ CI (`.github/workflows/ci.yml`): a lint/types/tests job on Python 3.11 to 3.13, 
 
 - Shop: simulated only (`SimulatedShop`, JSON file). No real shop platform was ever
   contacted. The `ShopAdapter` protocol has two methods (`get_item`, `set_stock`).
-- PostgreSQL: tested against a real server (local run and CI service, see above). No
-  mocks are used for it.
+- PostgreSQL: the store is written for a real server and its tests use one when
+  `CATALOG_SYNC_DATABASE_URL` is set; no mocks are used for it. Verification of the current code
+  against a real server is PENDING (see Tests); the 10 PostgreSQL cases were skipped in
+  the latest run.
 - No network access is used anywhere in the tests.
 
 ## Limitations
@@ -221,7 +232,12 @@ CI (`.github/workflows/ci.yml`): a lint/types/tests job on Python 3.11 to 3.13, 
   expose when stock last changed; a real adapter would need to keep that watermark itself.
 - Timestamps must carry a UTC offset; naive timestamps are rejected on purpose.
 - No locking between concurrent `apply` runs against the same shop. The database prevents two
-  applied runs for one feed, but two different feeds applied at once can interleave.
+  applied *records* for one feed and shop, but it does not stop a second process from writing
+  the shop (identical values for the same feed), and two different feeds applied at once can
+  interleave.
+- Shop identity is the resolved file path unless `--shop-id` is given. History written by
+  versions before shops were tracked is labelled `default`, so such a feed can be applied once
+  more under the new identity (the per-row timestamp rule still prevents double updates).
 - The JSON-file store and shop file are for demos and single-user use.
 - No retention policy for history, no authentication, no scheduler.
 - No performance measurements were made, so none are claimed.
